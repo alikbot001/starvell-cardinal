@@ -6,6 +6,7 @@ FSM-состояния с TTL, push-уведомления и фоновые з�
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -99,6 +100,9 @@ class StarvellTGControl(
         self.tg = cardinal.telegram
         self.bot = cardinal.telegram.bot
         self.admin_ids = set(self.tg.authorized_users.keys())
+        self._cb_debounce_lock = threading.Lock()
+        self._cb_debounce_ts: dict[tuple[int, str], float] = {}
+        self._cb_debounce_window = 0.6
         self.root = PROJECT_ROOT
         self.env_path = ENV_PATH
         self.plugins_dir = PLUGINS_DIR
@@ -383,6 +387,20 @@ class StarvellTGControl(
             return False
         with (getattr(self, "_cache_lock", None) or _FALLBACK_CACHE_LOCK):
             return str(call_id) in cbq_store
+
+    def _allow_callback(self, user_id: int, data: str) -> bool:
+        now = time.monotonic()
+        key = (int(user_id), str(data))
+        with self._cb_debounce_lock:
+            if len(self._cb_debounce_ts) > 500:
+                cutoff = now - 10.0
+                for k in [k for k, ts in self._cb_debounce_ts.items() if ts < cutoff]:
+                    self._cb_debounce_ts.pop(k, None)
+            last = self._cb_debounce_ts.get(key)
+            if last is not None and (now - last) < self._cb_debounce_window:
+                return False
+            self._cb_debounce_ts[key] = now
+            return True
 
     def _safe_answer(self, call_id: str | None, text: str = "", show_alert: bool = False) -> None:
         if self._is_headless() or not call_id:
@@ -921,6 +939,10 @@ class StarvellTGControl(
                 self._safe_answer(call.id)
                 return
 
+            if not self._allow_callback(uid, data):
+                self._safe_answer(call.id, "⏳ Уже выполняю…")
+                return
+
             _is_fsm_enter = (
                 data.startswith("sc:cr:")
                 or data.startswith("sc:rev:e:")
@@ -1102,6 +1124,8 @@ class StarvellTGControl(
             self._bg_started = True
             t = threading.Thread(target=self._bg_loop, name="starvell-tg-bg", daemon=True)
             t.start()
+            t_ws = threading.Thread(target=self._online_ws_loop, name="starvell-online-ws", daemon=True)
+            t_ws.start()
 
     def stop_background_tasks(self) -> None:
         with self._bg_lock:
@@ -1138,26 +1162,8 @@ class StarvellTGControl(
     def _bg_loop(self) -> None:
         while not self._bg_stop.is_set():
             now = int(time.time())
-            try:
-                if self._flag("eternal_online") and getattr(self.cardinal, "web", None):
-                    last_on = _safe_int(self.store.get("last_online_ts"), 0)
-                    if now - last_on >= 75:
-                        try:
-                            web_client = self.cardinal.web
-                            resp = web_client.http.get("https://starvell.com/account/lots", timeout=5)
-                            try:
-                                final_url = str(getattr(resp, "url", "") or "")
-                                if getattr(resp, "status_code", 200) < 400 and not _is_login_redirect_url(final_url):
-                                    self.store.set("last_online_ts", str(now))
-                            finally:
-                                try:
-                                    resp.close()
-                                except Exception:
-                                    pass
-                        except Exception as exc:
-                            log.debug("eternal_online ping: %s", exc)
-            except Exception as exc:
-                log.debug("bg_loop eternal_online err: %s", exc)
+            # Вечный онлайн поддерживается отдельным Socket.IO WebSocket-потоком
+            # starvell-online-ws (wss://starvell.com:8443/socket.io/?EIO=4&transport=websocket).
 
             try:
                 if self._flag("auto_bump") and getattr(self.cardinal, "api", None):
@@ -1179,6 +1185,117 @@ class StarvellTGControl(
                 log.debug("bg_loop auto_bump err: %s", exc)
 
             self._bg_stop.wait(15.0)
+
+
+    _ONLINE_WS_URL = "wss://starvell.com:8443/socket.io/?EIO=4&transport=websocket"
+
+    def _get_online_cookie_header(self) -> str:
+        """Собирает Cookie-заголовок для Socket.IO (session + sid) из web-клиента или env."""
+        pairs: dict[str, str] = {}
+        try:
+            web_client = getattr(self.cardinal, "web", None)
+            if web_client is not None:
+                http = getattr(web_client, "http", None)
+                jar = getattr(http, "cookies", None) if http is not None else None
+                if jar is not None:
+                    for ck in jar:
+                        name = str(getattr(ck, "name", "") or "").strip()
+                        val = str(getattr(ck, "value", "") or "").strip()
+                        if name in ("session", "sid") and val:
+                            pairs[name] = val
+        except Exception:
+            pass
+        if "session" not in pairs:
+            v = str(os.environ.get("STARVELL_SESSION") or "").strip()
+            if v:
+                pairs["session"] = v
+        if "sid" not in pairs:
+            v = str(os.environ.get("STARVELL_SID") or "").strip()
+            if v:
+                pairs["sid"] = v
+        return "; ".join(f"{k}={v}" for k, v in pairs.items() if v)
+
+    def _online_ws_loop(self) -> None:
+        """Фоновый поток: держит Socket.IO v4 WebSocket на порту 8443 при включённом eternal_online."""
+        try:
+            import aiohttp  # type: ignore
+        except Exception as exc:
+            log.warning("eternal_online WS disabled (aiohttp unavailable): %s", exc)
+            return
+
+        backoff = 5.0
+        while not self._bg_stop.is_set():
+            if not self._flag("eternal_online"):
+                self._bg_stop.wait(2.0)
+                backoff = 5.0
+                continue
+            cookie_header = self._get_online_cookie_header()
+            if not cookie_header:
+                self._bg_stop.wait(10.0)
+                continue
+            try:
+                connected_ok = asyncio.run(self._run_online_ws_session(aiohttp, cookie_header))
+                if connected_ok:
+                    backoff = 5.0
+                else:
+                    backoff = min(60.0, backoff * 2.0)
+            except Exception as exc:
+                log.warning("eternal_online WS error: %s", exc)
+                backoff = min(60.0, backoff * 2.0)
+            if not self._bg_stop.is_set() and self._flag("eternal_online"):
+                self._bg_stop.wait(backoff)
+
+    async def _run_online_ws_session(self, aiohttp_mod: Any, cookie_header: str) -> bool:
+        """Одна сессия Engine.IO/Socket.IO v4 с ответом на ping (2->3) и корректным закрытием."""
+        headers = {
+            "Origin": "https://starvell.com",
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Cookie": cookie_header,
+        }
+        timeout = aiohttp_mod.ClientTimeout(total=None, sock_connect=15, sock_read=65)
+        connected_ok = False
+        last_ts_write = 0.0
+        async with aiohttp_mod.ClientSession(headers=headers, timeout=timeout) as session:
+            async with session.ws_connect(self._ONLINE_WS_URL, heartbeat=30) as ws:
+                while not self._bg_stop.is_set() and self._flag("eternal_online"):
+                    try:
+                        msg = await ws.receive(timeout=5.0)
+                    except (asyncio.TimeoutError, TimeoutError):
+                        continue
+                    if msg.type == aiohttp_mod.WSMsgType.TEXT:
+                        data = str(msg.data or "")
+                        if data.startswith("0{"):
+                            await ws.send_str("40")
+                        elif data == "2":
+                            await ws.send_str("3")
+                            now_f = time.time()
+                            if now_f - last_ts_write >= 60.0:
+                                self.store.set("last_online_ts", str(int(now_f)))
+                                last_ts_write = now_f
+                        elif data.startswith("40"):
+                            connected_ok = True
+                            now_f = time.time()
+                            self.store.set("last_online_ts", str(int(now_f)))
+                            last_ts_write = now_f
+                            log.info("eternal_online: Socket.IO WS connected (port 8443)")
+                        elif data.startswith("41") or data.startswith("44"):
+                            log.info("eternal_online: Socket.IO WS disconnected by server (%s)", data[:40])
+                            break
+                    elif msg.type in (
+                        aiohttp_mod.WSMsgType.CLOSED,
+                        aiohttp_mod.WSMsgType.CLOSING,
+                        aiohttp_mod.WSMsgType.ERROR,
+                    ):
+                        break
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+        return connected_ok
 
 
 StarvellTelegramUI = StarvellTGControl
