@@ -2167,6 +2167,11 @@ class Runtime:
 
             order = order_from_api(item, full)
             order.chat_id = self.cardinal.find_chat_by_buyer(order.buyer_id)
+            if not order.chat_id and order.buyer_id:
+                time.sleep(0.8)
+                order.chat_id = self.cardinal.find_chat_by_buyer(order.buyer_id)
+            if not order.chat_id and order.buyer_username:
+                order.chat_id = self.cardinal.find_chat_by_username(order.buyer_username)
             if hasattr(self.cardinal, "_record_order_meta"):
                 self.cardinal._record_order_meta(order, fallback_status=final_status)
             try:

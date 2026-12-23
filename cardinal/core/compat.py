@@ -894,10 +894,28 @@ class StarvellTelegram:
         for uid in list(self.authorized_users):
             for idx, chunk in enumerate(chunks):
                 markup = keyboard if idx == len(chunks) - 1 else None
-                try:
-                    self.bot.send_message(uid, chunk, reply_markup=markup, **safe_kw)
-                except Exception as exc:
-                    log.warning("Telegram send_notification(%s) error: %s", uid, exc)
+                for _attempt in range(3):
+                    try:
+                        self.bot.send_message(uid, chunk, reply_markup=markup, **safe_kw)
+                        break
+                    except Exception as exc:
+                        _err_text = str(exc).lower()
+                        _retry_after = getattr(exc, "result_json", None)
+                        _delay = None
+                        if isinstance(_retry_after, dict):
+                            _ra = (_retry_after.get("parameters") or {}).get("retry_after")
+                            if isinstance(_ra, (int, float)) and _ra > 0:
+                                _delay = min(15.0, float(_ra) + 0.5)
+                        if _delay is None and ("429" in _err_text or "too many requests" in _err_text):
+                            _delay = min(10.0, 2.0 * (2 ** _attempt))
+                        elif _delay is None and any(k in _err_text for k in ("timed out", "timeout", "connection reset", "connection aborted", "temporarily unavailable")):
+                            _delay = 1.0 * (2 ** _attempt)
+                        if _delay is not None and _attempt < 2 and not self._polling_stop.is_set():
+                            log.warning("Telegram send_notification(%s) transient error (retry %.1fs, attempt %d/3): %s", uid, _delay, _attempt + 1, exc)
+                            self._polling_stop.wait(_delay)
+                            continue
+                        log.warning("Telegram send_notification(%s) error: %s", uid, exc)
+                        break
 
     def start_polling_background(self):
         if not self.enabled:

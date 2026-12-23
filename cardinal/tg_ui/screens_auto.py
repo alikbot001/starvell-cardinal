@@ -149,7 +149,7 @@ class AutoScreensMixin:
             _btn(
                 f"{'🟢' if nmo else '🔴'} Ответы бота/сайта",
                 "sc:tg:nmo",
-                style="success" if nmo else "default",
+                style="success" if nmo else None,
             )
         )
         kb.add(

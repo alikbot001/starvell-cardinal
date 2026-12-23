@@ -390,7 +390,7 @@ class MainScreensMixin:
         )
         kb.add(
             _btn("📊 Профиль", "sc:sys"),
-            _btn("🔄 Обновить", "sc:main:r", style="success"),
+            _btn("🔄 Обновить", "sc:main:r"),
         )
         kb.row(_btn("❓ Справка", "sc:help"))
 
@@ -979,7 +979,7 @@ class MainScreensMixin:
                     from telebot.types import InlineKeyboardMarkup
 
                     kb = InlineKeyboardMarkup(row_width=1)
-                    kb.add(_btn("◀ В меню", "sc:main", style="primary"))
+                    kb.add(_btn("◀ В меню", "sc:main"))
                     self._safe_reply(msg, "✅ Ввод отменён.", reply_markup=kb)
                 else:
                     self._safe_reply(msg, "Нет активного ввода.")

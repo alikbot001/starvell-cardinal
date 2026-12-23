@@ -1,7 +1,7 @@
 {
-  "version": "3.3.10",
-  "build": 2026121601,
-  "changelog": "Wave 1: оптимизация ядра Starvell Cardinal — стабильность 24/7, укрепление HTTP/SQLite, ограничение кэшей и неблокирующий Telegram UI.",
-  "tag": "v3.3.10-2026121601",
-  "updated_at": "2026-12-16T06:38:00+04:00"
+  "version": "3.3.12",
+  "build": 2026121803,
+  "changelog": "Stages 1-4: Telegram retry/RetryAfter, callback debounce, plugin_sdk, plugin_ui_kit, find_chat_by_buyer/username fallback.",
+  "tag": "v3.3.12-2026121803",
+  "updated_at": "2026-12-23T23:25:00+04:00"
 }

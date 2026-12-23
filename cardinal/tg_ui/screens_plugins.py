@@ -358,7 +358,7 @@ class PluginsScreensMixin:
         )
         kb.row(_btn("📤 Отправить файл", f"sc:ps:{pkey}", style="primary"))
         if notice:
-            kb.row(_btn("🔄 Перезапустить", "sc:rst:pl", style="primary"))
+            kb.row(_btn("🔄 Перезапустить", "sc:rst:pl", style="danger"))
         kb.row(_btn("◀ Назад", "sc:plugins"))
         return "\n".join(lines), kb
 

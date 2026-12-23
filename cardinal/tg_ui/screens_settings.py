@@ -445,7 +445,7 @@ class SettingsScreensMixin:
                             msg_lines.append(f"{rich_divider()}\n📝 {_esc(_trim_text(chg, 400, single_line=False))}")
                         msg_lines.append("\nНажмите «🔄 Перезапустить», чтобы применить изменения.")
                         rst_kb = InlineKeyboardMarkup(row_width=1)
-                        rst_kb.add(_btn("🔄 Перезапустить", "sc:rst:upd", style="primary"))
+                        rst_kb.add(_btn("🔄 Перезапустить", "sc:rst:upd", style="danger"))
                         rst_kb.add(_btn("◀ Назад", "sc:cfg"))
                         try:
                             self._safe_edit("\n".join(msg_lines), cid, mid, reply_markup=rst_kb, msg=call.message)
