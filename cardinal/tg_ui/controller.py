@@ -60,6 +60,7 @@ from cardinal.tg_ui.screens_main import MainScreensMixin, _collect_system_metric
 from cardinal.tg_ui.screens_orders import OrdersScreensMixin
 from cardinal.tg_ui.screens_plugins import PluginsScreensMixin
 from cardinal.tg_ui.screens_settings import SettingsScreensMixin
+from cardinal.tg_ui.screens_stats import StatsScreensMixin
 
 log = logging.getLogger("starvell.tg_ui")
 
@@ -85,6 +86,7 @@ __all__ = [
 
 class StarvellTGControl(
     MainScreensMixin,
+    StatsScreensMixin,
     HoldScreensMixin,
     LotsScreensMixin,
     OrdersScreensMixin,
@@ -914,6 +916,7 @@ class StarvellTGControl(
 
         cb_handlers = (
             self._handle_main_cb,
+            self._handle_stats_cb,
             self._handle_hold_cb,
             self._handle_lots_cb,
             self._handle_orders_cb,

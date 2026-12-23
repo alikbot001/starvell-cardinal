@@ -40,6 +40,7 @@ __all__ = [
     "period_cutoffs",
     "render_dashboard_card",
     "render_profile_banner",
+    "render_stats_banner",
     "render_section_banner",
     "rich_data_table",
     "rich_divider",
@@ -137,6 +138,7 @@ from cardinal.tg_ui.kit_banners import (  # noqa: E402, F401
     draw_warning_icon,
     render_dashboard_card,
     render_profile_banner,
+    render_stats_banner,
     render_section_banner,
 )
 

@@ -1239,3 +1239,259 @@ def render_dashboard_card(
             _DASHBOARD_CARD_CACHE.popitem(last=False)
     return card_bytes
 
+
+
+_STATS_BANNER_CACHE: "OrderedDict[str, bytes]" = OrderedDict()
+_STATS_BANNER_CACHE_MAX = 24
+
+
+def render_stats_banner(
+    snap: dict[str, Any],
+    *,
+    tab: str = "ov",
+) -> bytes | None:
+    """Рендерит фирменную PNG/JPEG карточку подробной статистики с графиками."""
+    try:
+        from PIL import Image, ImageDraw
+    except Exception:
+        return None
+
+    period_label = _sanitize_card_text(str(snap.get("period_label") or "7 дней"))
+    tab_titles = {"ov": "Обзор", "cat": "Категории", "cli": "Клиенты"}
+    tab_title = tab_titles.get(tab, "Обзор")
+    rev_k = int(snap.get("revenue_kopeks") or 0)
+    comp_cnt = int(snap.get("completed_count") or 0)
+    avg_k = int(snap.get("avg_kopeks") or 0)
+    ref_cnt = int(snap.get("refunded_count") or 0)
+    ref_pct = float(snap.get("refund_pct") or 0.0)
+    delta = snap.get("delta_pct")
+    bars = list(snap.get("bars") or [])[:8]
+    cats = list(snap.get("categories") or [])[:5]
+    hour_bars = list(snap.get("hour_bars") or [])[:6]
+    uniq = int(snap.get("unique_buyers") or 0)
+    rep = int(snap.get("repeat_buyers") or 0)
+    rep_pct = float(snap.get("repeat_pct") or 0.0)
+    peak_hr = _sanitize_card_text(str(snap.get("peak_hour_label") or "—"))
+
+    def _fmt_r(k: int) -> str:
+        r = k / 100.0
+        if abs(r - round(r)) < 0.005:
+            return f"{int(round(r)):,}".replace(",", " ") + " ₽"
+        return f"{r:,.2f}".replace(",", " ") + " ₽"
+
+    def _fmt_short(k: int) -> str:
+        r = k / 100.0
+        if r >= 10000:
+            return f"{r / 1000.0:.1f}k"
+        return f"{int(round(r))}"
+
+    key_payload = repr((
+        tab, period_label, rev_k, comp_cnt, avg_k, ref_cnt, round(ref_pct, 1),
+        None if delta is None else round(float(delta), 1),
+        tuple((str(b[0]), int(b[1])) for b in bars),
+        tuple((str(c.get("name", ""))[:20], int(c.get("kopeks", 0)), round(float(c.get("share_pct", 0.0)), 1)) for c in cats),
+        tuple((str(h[0]), int(h[1])) for h in hour_bars),
+        uniq, rep, peak_hr,
+    ))
+    cache_key = hashlib.sha256(key_payload.encode("utf-8")).hexdigest()[:24]
+    with _CACHE_LOCK:
+        cached = _STATS_BANNER_CACHE.get(cache_key)
+        if cached is not None:
+            _STATS_BANNER_CACHE.move_to_end(cache_key)
+            return cached
+
+    w, h = 960, 480
+    bg = _load_theme_background("stats", w, h)
+    if bg is None:
+        bg = _create_fallback_emerald_canvas(w, h)
+    else:
+        bg = bg.copy()
+
+    img = bg.convert("RGBA")
+    bg.close()
+
+    # Тёмно-изумрудная матовая вуаль для идеальной читаемости графиков
+    overlay = Image.new("RGBA", (w, h), (7, 17, 14, 198))
+    img = Image.alpha_composite(img, overlay)
+    overlay.close()
+    draw = ImageDraw.Draw(img)
+
+    f_brand = _get_font(15, bold=True)
+    f_title = _get_font(30, bold=True)
+    f_pill = _get_font(16, bold=True)
+    f_lbl = _get_font(16, bold=False)
+    f_val = _get_font(26, bold=True)
+    f_sub = _get_font(15, bold=False)
+    f_axis = _get_font(15, bold=True)
+    f_bar_lbl = _get_font(18, bold=True)
+
+    c_gold = (232, 194, 102, 255)
+    c_green = (74, 222, 128, 255)
+    c_red = (248, 113, 113, 255)
+    c_white = (245, 249, 252, 255)
+    c_muted = (156, 178, 170, 255)
+    c_panel = (11, 24, 20, 215)
+    c_border = (212, 175, 55, 72)
+
+    # Внешняя золотая рамка
+    draw.rounded_rectangle([14, 14, w - 14, h - 14], radius=22, outline=c_border, width=2)
+
+    # Заголовок
+    draw.text((38, 30), "STARVELL ANALYTICS", font=f_brand, fill=c_gold)
+    title_text = _sanitize_for_font(f"{tab_title} · {period_label}")
+    draw.text((38, 52), _truncate_px(draw, title_text, f_title, 620), font=f_title, fill=c_white)
+
+    # Бейдж справа сверху
+    if delta is not None:
+        sign = "+" if delta >= 0 else ""
+        pill_txt = f"{sign}{delta:.0f}% к пред."
+        pill_fg = c_green if delta >= 0 else c_red
+        pill_bg = (22, 78, 48, 210) if delta >= 0 else (92, 26, 30, 210)
+    else:
+        pill_txt = f"{comp_cnt} заказов"
+        pill_fg = c_gold
+        pill_bg = (68, 54, 22, 210)
+    pill_txt = _sanitize_for_font(pill_txt)
+    pw = _text_width(draw, pill_txt, f_pill) + 28
+    px0 = w - 38 - pw
+    draw.rounded_rectangle([px0, 42, w - 38, 76], radius=17, fill=pill_bg, outline=pill_fg, width=1)
+    draw.text((px0 + 14, 49), pill_txt, font=f_pill, fill=pill_fg)
+
+    # Разделитель
+    draw.line([38, 98, w - 38, 98], fill=(212, 175, 55, 55), width=1)
+
+    if tab == "ov":
+        # 2 KPI-плитки
+        tiles = [
+            ("ВЫРУЧКА (НА БАЛАНС)", _fmt_r(rev_k), f"Ср. чек: {_fmt_r(avg_k)}", c_green),
+            ("ВЫПОЛНЕНО ЗАКАЗОВ", str(comp_cnt), f"Возвраты: {ref_cnt} ({ref_pct:.1f}%)", c_white),
+        ]
+        tw = (w - 76 - 18) // 2
+        for idx, (lbl, val, sub, vc) in enumerate(tiles):
+            tx0 = 38 + idx * (tw + 18)
+            tx1 = tx0 + tw
+            draw.rounded_rectangle([tx0, 114, tx1, 212], radius=16, fill=c_panel, outline=(255, 255, 255, 26), width=1)
+            draw.text((tx0 + 18, 126), lbl, font=f_lbl, fill=c_muted)
+            draw.text((tx0 + 18, 148), _truncate_px(draw, _sanitize_for_font(val), f_val, tw - 36), font=f_val, fill=vc)
+            draw.text((tx0 + 18, 182), _truncate_px(draw, _sanitize_for_font(sub), f_sub, tw - 36), font=f_sub, fill=c_gold if idx == 0 else c_muted)
+
+        # Панель графика
+        gx0, gy0, gx1, gy1 = 38, 228, w - 38, h - 32
+        draw.rounded_rectangle([gx0, gy0, gx1, gy1], radius=16, fill=c_panel, outline=c_border, width=1)
+        draw.text((gx0 + 18, gy0 + 12), "Динамика выручки", font=f_lbl, fill=c_muted)
+
+        if bars:
+            max_v = max((int(b[1]) for b in bars), default=0)
+            n = len(bars)
+            plot_x0, plot_x1 = gx0 + 24, gx1 - 24
+            plot_y0, plot_y1 = gy0 + 52, gy1 - 38
+            plot_h = max(20, plot_y1 - plot_y0)
+            slot_w = (plot_x1 - plot_x0) / max(1, n)
+            bar_w = max(24, min(78, int(slot_w * 0.56)))
+
+            # 2 горизонтальные направляющие
+            for frac in (0.0, 0.5, 1.0):
+                ly = int(plot_y1 - plot_h * frac)
+                draw.line([plot_x0, ly, plot_x1, ly], fill=(255, 255, 255, 20), width=1)
+
+            for i, b in enumerate(bars):
+                lbl_b = _sanitize_for_font(str(b[0]))
+                val_b = int(b[1])
+                cx = int(plot_x0 + slot_w * (i + 0.5))
+                bx0 = cx - bar_w // 2
+                bx1 = bx0 + bar_w
+                bh = max(6, int((val_b / max_v) * plot_h)) if max_v > 0 else 6
+                by0 = plot_y1 - bh
+                is_peak = max_v > 0 and val_b == max_v
+                fill_col = (232, 194, 102, 245) if is_peak else (34, 197, 94, 215)
+                draw.rounded_rectangle([bx0, by0, bx1, plot_y1], radius=8, fill=fill_col)
+                if val_b > 0:
+                    vtxt = _fmt_short(val_b)
+                    vw = _text_width(draw, vtxt, f_sub)
+                    draw.text((cx - vw // 2, max(gy0 + 30, by0 - 20)), vtxt, font=f_sub, fill=c_gold if is_peak else c_white)
+                lw = _text_width(draw, lbl_b, f_axis)
+                draw.text((cx - lw // 2, plot_y1 + 8), lbl_b, font=f_axis, fill=c_gold if is_peak else c_muted)
+        else:
+            draw.text((gx0 + 24, gy0 + 95), "Нет завершённых продаж за выбранный период", font=f_bar_lbl, fill=c_muted)
+
+    elif tab == "cat":
+        gx0, gy0, gx1, gy1 = 38, 114, w - 38, h - 32
+        draw.rounded_rectangle([gx0, gy0, gx1, gy1], radius=16, fill=c_panel, outline=c_border, width=1)
+        draw.text((gx0 + 22, gy0 + 16), "Топ категорий по выручке", font=f_lbl, fill=c_muted)
+        tot_txt = _fmt_r(rev_k)
+        draw.text((gx1 - 22 - _text_width(draw, tot_txt, f_bar_lbl), gy0 + 14), tot_txt, font=f_bar_lbl, fill=c_green)
+
+        if cats:
+            row_y = gy0 + 56
+            row_h = 54
+            track_x0 = gx0 + 280
+            track_x1 = gx1 - 165
+            track_w = max(80, track_x1 - track_x0)
+            for idx, c in enumerate(cats[:5]):
+                cname = _truncate_px(draw, _sanitize_for_font(str(c.get("name") or "Прочее")), f_bar_lbl, 245)
+                pct = max(0.0, min(100.0, float(c.get("share_pct") or 0.0)))
+                ck = int(c.get("kopeks") or 0)
+                draw.text((gx0 + 22, row_y + 8), cname, font=f_bar_lbl, fill=c_white)
+                draw.rounded_rectangle([track_x0, row_y + 12, track_x1, row_y + 30], radius=9, fill=(255, 255, 255, 26))
+                fw = max(12, int(track_w * pct / 100.0)) if pct > 0 else 0
+                if fw > 0:
+                    bar_col = c_gold if idx == 0 else (34, 197, 94, 225)
+                    draw.rounded_rectangle([track_x0, row_y + 12, track_x0 + fw, row_y + 30], radius=9, fill=bar_col)
+                rtxt = f"{pct:.0f}% · {_fmt_short(ck)} ₽"
+                draw.text((gx1 - 22 - _text_width(draw, rtxt, f_axis), row_y + 10), rtxt, font=f_axis, fill=c_gold if idx == 0 else c_white)
+                row_y += row_h
+        else:
+            draw.text((gx0 + 24, gy0 + 130), "За этот период продаж по категориям нет", font=f_bar_lbl, fill=c_muted)
+
+    else:
+        # tab == "cli"
+        tiles = [
+            ("УНИКАЛЬНЫХ ПОКУПАТЕЛЕЙ", str(uniq), f"Повторных: {rep} ({rep_pct:.0f}%)", c_green),
+            ("ПИКОВОЕ ВРЕМЯ ПРОДАЖ", peak_hr, f"Всего выполнено: {comp_cnt}", c_gold),
+        ]
+        tw = (w - 76 - 18) // 2
+        for idx, (lbl, val, sub, vc) in enumerate(tiles):
+            tx0 = 38 + idx * (tw + 18)
+            tx1 = tx0 + tw
+            draw.rounded_rectangle([tx0, 114, tx1, 212], radius=16, fill=c_panel, outline=(255, 255, 255, 26), width=1)
+            draw.text((tx0 + 18, 126), lbl, font=f_lbl, fill=c_muted)
+            draw.text((tx0 + 18, 148), _truncate_px(draw, _sanitize_for_font(val), f_val, tw - 36), font=f_val, fill=vc)
+            draw.text((tx0 + 18, 182), _truncate_px(draw, _sanitize_for_font(sub), f_sub, tw - 36), font=f_sub, fill=c_muted)
+
+        gx0, gy0, gx1, gy1 = 38, 228, w - 38, h - 32
+        draw.rounded_rectangle([gx0, gy0, gx1, gy1], radius=16, fill=c_panel, outline=c_border, width=1)
+        draw.text((gx0 + 18, gy0 + 12), "Активность покупок по часам (кол-во заказов)", font=f_lbl, fill=c_muted)
+
+        max_h = max((int(hb[1]) for hb in hour_bars), default=0)
+        if hour_bars:
+            plot_x0, plot_x1 = gx0 + 24, gx1 - 24
+            plot_y0, plot_y1 = gy0 + 52, gy1 - 38
+            plot_h = max(20, plot_y1 - plot_y0)
+            slot_w = (plot_x1 - plot_x0) / max(1, len(hour_bars))
+            bar_w = max(28, min(74, int(slot_w * 0.54)))
+            for i, hb in enumerate(hour_bars):
+                lbl_h = _sanitize_for_font(str(hb[0]))
+                cnt_h = int(hb[1])
+                cx = int(plot_x0 + slot_w * (i + 0.5))
+                bx0, bx1 = cx - bar_w // 2, cx + bar_w // 2
+                bh = max(6, int((cnt_h / max_h) * plot_h)) if max_h > 0 else 6
+                by0 = plot_y1 - bh
+                is_peak = max_h > 0 and cnt_h == max_h
+                draw.rounded_rectangle([bx0, by0, bx1, plot_y1], radius=8, fill=c_gold if is_peak else (34, 197, 94, 215))
+                if cnt_h > 0:
+                    ct = str(cnt_h)
+                    draw.text((cx - _text_width(draw, ct, f_sub) // 2, max(gy0 + 30, by0 - 20)), ct, font=f_sub, fill=c_gold if is_peak else c_white)
+                draw.text((cx - _text_width(draw, lbl_h, f_axis) // 2, plot_y1 + 8), lbl_h, font=f_axis, fill=c_gold if is_peak else c_muted)
+
+    out = img.convert("RGB")
+    img.close()
+    buf = io.BytesIO()
+    out.save(buf, format="JPEG", quality=88, subsampling=0)
+    out.close()
+    res = buf.getvalue()
+    with _CACHE_LOCK:
+        _STATS_BANNER_CACHE[cache_key] = res
+        _STATS_BANNER_CACHE.move_to_end(cache_key)
+        while len(_STATS_BANNER_CACHE) > _STATS_BANNER_CACHE_MAX:
+            _STATS_BANNER_CACHE.popitem(last=False)
+    return res

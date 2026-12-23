@@ -1,7 +1,7 @@
 {
-  "version": "3.3.12",
-  "build": 2026121803,
-  "changelog": "Stages 1-4: Telegram retry/RetryAfter, callback debounce, plugin_sdk, plugin_ui_kit, find_chat_by_buyer/username fallback.",
-  "tag": "v3.3.12-2026121803",
-  "updated_at": "2026-12-23T23:25:00+04:00"
+  "version": "3.3.13",
+  "build": 2026122301,
+  "changelog": "Подробная статистика продаж в Профиле: PNG-графики выручки, категорий и активности, сворачиваемые списки, периоды 7д/30д/Всё время.",
+  "tag": "v3.3.13-2026122301",
+  "updated_at": "2026-12-23T23:38:00+04:00"
 }

@@ -698,11 +698,14 @@ class MainScreensMixin:
                 _btn(f"⏳ Весь холд ({hold_count})", "sc:hold:0", style="primary"),
                 _btn("🎯 Расчёт вывода", "sc:hold:calc"),
             )
-        kb.add(
+        kb.row(
+            _btn("📊 Статистика", "sc:st:7d:ov", style="primary"),
             _btn("🛒 Заказы", "sc:orders", style="primary"),
-            _btn("🔄 Обновить", "sc:profile:r"),
         )
-        kb.add(_btn("◀ Назад", "sc:main"))
+        kb.row(
+            _btn("🔄 Обновить", "sc:profile:r"),
+            _btn("◀ Назад", "sc:main"),
+        )
         return caption, kb
 
     def sys_text_and_kb(self, refresh: bool = False) -> tuple[str, Any]:
